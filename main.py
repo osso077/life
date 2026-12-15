@@ -165,6 +165,11 @@ footer {
 .fm-viz {margin: 6px 0 18px; color:#415244; font-family:inherit;}
 .fm-viz * {box-sizing:border-box;}
 .fm-viz-layout {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(160px,.75fr);align-items:stretch;gap:18px;max-width:880px;margin:0 auto;}
+.fm-side-stack {display:flex;flex-direction:column;gap:13px;min-width:0;}
+.fm-kimchi {border:4px solid #c4d7c4;border-radius:21px;padding:13px 12px;background:linear-gradient(145deg,#f3faef,#e1eee0);box-shadow:0 10px 22px rgba(56,89,53,.07);min-width:0;}
+.fm-kimchi-header {font-size:14px;color:#507557;font-weight:850;padding:4px 3px 10px;}
+.fm-kimchi .fm-section {background:#fbfff9;border:1px solid #cde2ca;border-bottom:4px solid #b7d0b5;border-radius:12px;min-height:100px;}
+.fm-kimchi .fm-section-heading {color:#52775b;}
 .fm-appliance {position:relative;border-radius:30px 30px 23px 23px;border:5px solid #d7e2dc;padding:14px 15px 16px;background:linear-gradient(120deg,#fdfefe,#eff5f0 75%,#e8f0eb);box-shadow:0 14px 32px rgba(62,81,62,.10),inset -6px -5px 12px rgba(197,213,201,.34);}
 .fm-appliance::before {content:"";position:absolute;top:22%;right:-5px;width:7px;height:24%;border-radius:6px;background:#b0beb7;opacity:.6;}
 .fm-appliance-head {display:flex;justify-content:space-between;align-items:center;padding:1px 6px 10px;font-weight:800;font-size:14px;color:#62796a;letter-spacing:.025em;}
@@ -211,11 +216,14 @@ footer {
 .fm-viz-compact .fm-food-sub {font-size:9px;}
 .fm-viz-compact .fm-pantry {padding:10px;}
 .fm-viz-compact .fm-pantry .fm-section {min-height:76px;}
+.fm-viz-compact .fm-kimchi {padding:10px;}
+.fm-viz-compact .fm-kimchi .fm-section {min-height:76px;}
 .fm-viz-full .fm-food-grid {max-height:220px;overflow-y:auto;scrollbar-width:thin;}
 @media (max-width:620px) {
  .fm-viz-layout {grid-template-columns:minmax(0,1fr);max-width:460px;gap:12px;}
  .fm-appliance {padding:10px 11px 13px;}
  .fm-pantry {padding:10px 12px;}
+ .fm-kimchi {padding:10px 12px;}
  .fm-pantry .fm-section {min-height:70px;}
  .fm-food-name {font-size:11px;}
  .fm-viz-note {font-size:10px;}
@@ -768,6 +776,7 @@ def show_food_card(item):
 # https://www.foodsafety.gov/food-safety-charts/cold-food-storage-charts
 # =====================================================
 FOOD_STATES = ["일반", "개봉", "조리 후 보관"]
+STORAGE_OPTIONS = ["냉장", "냉동", "김치냉장고", "실온"]
 
 
 def freshness_notice(item, today=None):
@@ -816,7 +825,9 @@ def freshness_notice(item, today=None):
         if state == "개봉" and dairy:
             return notice("높음", "개봉한 유제품 보관 확인", "개봉한 유제품이 실온으로 등록돼 있어요. 제품 보관 지침과 실온 노출 시간을 확인해 주세요.")
         return None
-    if storage != "냉장":
+    # 김치냉장고의 실제 온도/보관 모드는 확인할 수 없으므로 일반 냉장 모드라고
+    # 가정한 참고 알림만 제공한다. 실제 냉동/숙성 모드라면 제품 안내를 따른다.
+    if storage not in ("냉장", "김치냉장고"):
         return None
 
     if state == "조리 후 보관":
@@ -864,7 +875,7 @@ def freshness_alerts(items):
 
 # =====================================================
 # 5-1. 내 냉장고 시각화: 브라우저 자료를 그려주는 순수 HTML/CSS
-#     냉동칸/냉장선반/채소서랍 + 별도 실온 선반
+#     냉동칸/냉장선반/채소서랍 + 별도 김치냉장고 + 실온 선반
 # =====================================================
 
 def fridge_visual_html(items, compact=False):
@@ -880,6 +891,7 @@ def fridge_visual_html(items, compact=False):
 
     freezer = sorted((x for x in items if x.get("storage") == "냉동"), key=sort_key)
     chilled = sorted((x for x in items if x.get("storage") == "냉장"), key=sort_key)
+    kimchi = sorted((x for x in items if x.get("storage") == "김치냉장고"), key=sort_key)
     room = sorted((x for x in items if x.get("storage") == "실온"), key=sort_key)
     produce = [x for x in chilled if x.get("category") in ("채소", "과일")]
     chilled_other = [x for x in chilled if x.get("category") not in ("채소", "과일")]
@@ -974,14 +986,18 @@ def fridge_visual_html(items, compact=False):
         + section("🥬 신선 보관 서랍", produce, "fm-crisper")
         + '<div class="fm-appliance-foot"><span>FRIDGE MATE</span><span>Fresh food, better days.</span></div>'
         '</div>'
+        '<div class="fm-side-stack">'
+        '<div class="fm-kimchi"><div class="fm-kimchi-header">🥬 김치냉장고</div>'
+        + section("🫙 김치냉장고 보관", kimchi)
+        + '</div>'
         '<div class="fm-pantry"><div class="fm-pantry-header">🌿 실온 보관 선반</div>'
         + section("🍞 윗선반", pantry_top)
         + section("🧂 아랫선반", pantry_bottom)
-        + '</div></div>'
+        + '</div></div></div>'
         '<div class="fm-viz-key">'
         '<span>🚨 알레르기 참고 알림</span><span>⏰ 날짜 임박</span><span>⚠ 날짜 경과</span><span>🍃 보관 점검</span>'
         '</div>'
-        '<div class="fm-viz-note">선반 위치는 재료 종류에 따른 권장 표시예요. 육류·해산물은 밀폐해 아래쪽에 보관하고, 제품별 보관 지침을 확인해 주세요.</div>'
+        '<div class="fm-viz-note">선반 위치는 권장 표시예요. 김치냉장고는 선택한 보관 장소에만 표시하며, 실제 보관 모드·온도·제품 지침을 확인해 주세요.</div>'
         '</div>'
     )
 
@@ -1788,12 +1804,12 @@ elif st.session_state.selected_menu == "내 냉장고":
 
     items = st.session_state.fridge_items
 
-    a, b, c = st.columns(3)
+    storage_cols = st.columns(4)
 
     for col, storage, emoji in zip(
-        (a, b, c),
-        ("냉장", "냉동", "실온"),
-        ("🥗", "🧊", "🥔")
+        storage_cols,
+        STORAGE_OPTIONS,
+        ("🥗", "🧊", "🥬", "🥔")
     ):
         col.metric(
             f"{emoji} {storage} 보관",
@@ -1834,7 +1850,7 @@ elif st.session_state.selected_menu == "내 냉장고":
         with right:
             storage = st.selectbox(
                 "보관 장소",
-                ["냉장", "냉동", "실온"]
+                STORAGE_OPTIONS
             )
 
             purchase_date = st.date_input(
@@ -1892,7 +1908,7 @@ elif st.session_state.selected_menu == "내 냉장고":
 
     filter_storage = st.selectbox(
         "보관 장소 필터",
-        ["전체", "냉장", "냉동", "실온"]
+        ["전체"] + STORAGE_OPTIONS
     )
 
     filtered = [
@@ -1966,7 +1982,7 @@ elif st.session_state.selected_menu == "내 냉장고":
                             value=item.get("quantity", "")
                         )
 
-                        storages = ["냉장", "냉동", "실온"]
+                        storages = STORAGE_OPTIONS
                         old_storage = item.get("storage", "냉장")
 
                         new_storage = st.selectbox(
@@ -2529,7 +2545,7 @@ elif st.session_state.selected_menu == "장보기 목록":
                                 "채소", "과일", "난류(계란)", "육류", "해산물", "유제품",
                                 "곡류·면류", "소스·양념", "가공식품", "기타"
                             ])
-                            storage = st.selectbox("보관 장소", ["냉장", "냉동", "실온"])
+                            storage = st.selectbox("보관 장소", STORAGE_OPTIONS)
                             bought = st.date_input("구매일", value=date.today())
                             expiry = st.date_input("제품 표기 날짜/확인일", value=date.today())
                             st.caption("날짜는 실제 제품을 보고 입력해 줘.")
