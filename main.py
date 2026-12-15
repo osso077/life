@@ -1055,6 +1055,58 @@ def cuisine_instruction(category, desired_dish=""):
     )
 
 
+# 식사 상황에 따라 메뉴 성격과 1인분의 기본 분량을 조절한다.
+# 특정 메뉴를 직접 입력했을 때는 그 메뉴를 다른 음식으로 바꾸지 않는다.
+MEAL_RULES = {
+    "아침": (
+        "아침으로 먹기 편한 비교적 가벼운 식사를 고른다. "
+        "과하게 기름지거나 한 번에 먹기 부담스러운 대용량 메뉴는 피한다. "
+        "오믈렛·달걀 요리·죽·토스트·간단한 국과 밥 등 선택 음식 종류에 맞는 요리를 우선한다. "
+        "가볍되 한 끼로 먹을 수 있는 현실적인 분량으로 제시한다."
+    ),
+    "점심": (
+        "점심 한 끼로 충분히 먹을 수 있는 든든한 메뉴를 우선한다. "
+        "밥·면·샌드위치·덮밥 등 선택 음식 종류와 어울리는 완성된 한 끼로 구성한다. "
+        "1인분 주재료와 곁들임 양이 현실적인 보통 식사 분량이어야 한다."
+    ),
+    "저녁": (
+        "저녁 식사로 자연스럽고 만족스러운 한 끼 메뉴를 고른다. "
+        "재료의 조합과 조리 난이도를 고려해 과도하게 많은 요리를 한 접시에 섞지 않는다. "
+        "1인분의 양은 보통 식사에 맞추며 불필요하게 과식할 정도로 크게 잡지 않는다."
+    ),
+    "디저트": (
+        "메인 식사가 아니라 소량의 후식·달콤한 간식에 어울리는 메뉴를 추천한다. "
+        "1인분은 작은 1개 또는 소량 컵·그릇 단위 등 디저트에 자연스러운 양이어야 한다. "
+        "고기반찬·국·덮밥 같은 메인 식사를 디저트로 제시하지 않는다. "
+        "한식·양식·중식·일식을 함께 선택했다면 해당 문화권의 실제 디저트·후식 계열에서 고른다."
+    ),
+}
+
+
+def meal_instruction(meal_type="점심", servings=1, desired_dish=""):
+    meal = str(meal_type or "점심").strip()
+    if meal not in MEAL_RULES:
+        meal = "점심"
+    count = max(1, min(4, int(servings)))
+    rule = MEAL_RULES[meal]
+    note = (
+        "사용자가 지정한 메뉴의 정체성은 유지한다. 메뉴가 선택한 시간대와 어울리지 않더라도 "
+        "다른 요리로 바꾸지 말고, 가능한 범위에서 분량과 조리 팁을 그 상황에 맞게 조절한다. "
+        "그 메뉴를 억지로 디저트나 아침 식사인 것처럼 설명하지 않는다."
+        if str(desired_dish or "").strip() else
+        "직접 지정한 메뉴가 없으므로 시간대에 어울리는 메뉴만 추천한다."
+    )
+    return (
+        f"선택한 식사 시간대: {meal}. {rule} {note} "
+        f"요청 인원은 {count}명이며, 모든 요리의 재료 분량과 완성량을 반드시 총 {count}인분에 맞춘다. "
+        "선택 시간대에 맞는 보통 1인분을 먼저 판단한 다음, 요청 인분 수만큼 비례 조정한다. "
+        "실제 요리 단계에서 계란 몇 개, 밥 몇 g, 우유 몇 ml 등 적절한 양을 구체적으로 적는다. "
+        "냉장고에 기록된 수량으로 부족하다면 충분한 재료가 있다고 단정하지 않고 부족한 양을 안내한다. "
+        "재료가 많이 등록되어 있다는 이유로 분량을 늘리거나 모든 재료를 넣지 않는다. "
+        "열량·영양 성분을 정확히 계산한 척하지 않는다."
+    )
+
+
 def generate_ai_recipes(
     ingredients,
     category,
@@ -1064,7 +1116,9 @@ def generate_ai_recipes(
     strict_selected=False,
     urgent_names=None,
     allow_substitutes=True,
-    desired_dish=""
+    desired_dish="",
+    meal_type="점심",
+    servings=1,
 ):
     # Groq API 키 확인
     api_key = str(
@@ -1082,6 +1136,7 @@ def generate_ai_recipes(
 
     desired_dish = str(desired_dish or "").strip()[:80]
     style_rule = cuisine_instruction(category, desired_dish)
+    meal_rule = meal_instruction(meal_type, servings, desired_dish)
     if desired_dish:
         ingredient_rule = """
 사용자가 정한 요리 하나를 목표로 한다.
@@ -1143,8 +1198,16 @@ def generate_ai_recipes(
 [추천 방식]
 {target_rule}
 
-[음식 종류 준수: 최우선]
+[음식 종류 준수: 필수 조건]
 {style_rule}
+
+[식사 시간대·인분: 필수 조건]
+{meal_rule}
+
+음식 종류와 식사 시간대를 동시에 만족하는 자연스러운 메뉴를 고른다.
+'디저트 + 한식'이라면 한식 계열 후식, '아침 + 양식'이라면 양식 아침 식사 등을 추천한다.
+사용자가 직접 지정한 요리는 정체성을 우선하고, 시간대는 분량과 곁들임 정도에만 참고한다.
+식사 시간대를 바꾸더라도 알레르기·식품 안전 규칙은 항상 유지한다.
 
 [가장 중요한 창작 원칙]
 
@@ -1183,6 +1246,8 @@ def generate_ai_recipes(
 
 - 초보자도 따라 할 수 있도록 조리 순서를 구체적으로 쓴다.
 - 재료를 손질하는 방법부터 설명한다.
+- 선택한 식사 시간대의 1인분을 기준으로 요청한 인분 수에 맞게 재료량을 조절한다.
+- 조리 순서에 포함하는 재료의 분량은 반드시 요청 인분 전체 기준으로 적는다.
 - 불 세기, 조리 시간, 익힘 정도를 가능한 한 구체적으로 안내한다.
 - 육류, 달걀, 해산물 등은 안전하게 충분히 익히도록 한다.
 - 재료가 가진 수분과 조리 특성을 고려한다.
@@ -1215,7 +1280,7 @@ def generate_ai_recipes(
 **🎯 조리 난이도:** 쉬움 / 보통 / 어려움 중 하나
 
 ### 👩‍🍳 조리 순서
-1. [재료 이름과 필요한 분량을 포함하여 간단하고 구체적으로]
+1. [선택한 식사 시간대에 맞는 총 요청 인분의 재료 이름과 분량을 포함하여 구체적으로]
 2. [불 세기와 시간 등 실제 필요한 조리 단계]
 3. [완성 단계]
 (필요할 때만 최대 5단계)
@@ -1247,6 +1312,15 @@ def generate_ai_recipes(
 ※ 아래 음식 종류는 자유 추천 시 반드시 지켜야 하는 필수 조건이다.
 {style_rule}
 
+[언제 먹을 음식인지]
+{meal_type}
+
+[몇 인분인지]
+{servings}인분
+
+[식사 시간대·분량 준수]
+{meal_rule}
+
 [최대 조리 시간]
 {max_time}분
 
@@ -1268,6 +1342,8 @@ def generate_ai_recipes(
 위 정보를 바탕으로 식재료를 분석해 줘.
 
 모든 보유 재료를 소진해야 하는 것은 아니다. 각 요리마다 조합이 좋은 소수의 재료만 선택해 줘.
+선택한 음식 종류와 식사 시간대(아침/점심/저녁/디저트)를 함께 반영해 줘.
+조리 단계의 재료 분량은 반드시 요청한 인분 전체 기준으로 계산해 줘.
 선택한 음식 종류를 반드시 따르고, 한식이면 실제 한식 조리법의 요리만 추천해 줘.
 사용자가 원하는 메뉴를 입력했다면 정확히 그 요리 1개를,
 그렇지 않다면 재료 일부의 특성을 조합해 조건에 맞는 요리를 추천해 줘.
@@ -2268,6 +2344,24 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
         with st.form("foraging_recipe_form"):
             st.subheader("🍽️ 요리 조건")
 
+            meal_col, servings_col = st.columns(2)
+            with meal_col:
+                meal_type = st.selectbox(
+                    "🍽️ 언제 먹을 음식인가요?",
+                    ["아침", "점심", "저녁", "디저트"],
+                    index=1,
+                    help="아침은 가볍게, 점심은 든든하게, 저녁은 균형 있게, 디저트는 소량의 후식으로 추천해."
+                )
+            with servings_col:
+                servings = st.selectbox(
+                    "👥 몇 인분을 만들까요?",
+                    [1, 2, 3, 4],
+                    index=0,
+                    format_func=lambda count: f"{count}인분",
+                    help="선택한 인분 전체에 필요한 재료의 양을 조리 순서에 반영해."
+                )
+            st.caption("선택한 식사 시간대와 인분에 맞게 메뉴와 재료량을 조정해 줄게.")
+
             desired_dish = ""
             if mode.startswith("먹고 싶은"):
                 desired_dish = st.text_input(
@@ -2363,7 +2457,9 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                             strict_selected=strict,
                             urgent_names=urgent_names,
                             allow_substitutes=allow_substitutes,
-                            desired_dish=desired_dish
+                            desired_dish=desired_dish,
+                            meal_type=meal_type,
+                            servings=servings,
                         )
 
                         st.session_state.recipe_results = result
