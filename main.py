@@ -229,6 +229,65 @@ footer {
  .fm-viz-note {font-size:10px;}
 }
 
+
+/* 클릭 가능한 냉장고: HTML 이동 링크가 아닌 Streamlit 자체 버튼 */
+[class*="st-key-fmviz_frame_fridge_"] {
+    border: 5px solid #d7e2dc !important;
+    border-radius: 26px !important;
+    background: linear-gradient(120deg, #fdfefe, #eff5f0 75%, #e8f0eb) !important;
+    box-shadow: 0 12px 25px rgba(62,81,62,.09);
+    padding: 12px !important;
+}
+[class*="st-key-fmviz_frame_kimchi_"] {
+    border: 4px solid #c4d7c4 !important;
+    border-radius: 20px !important;
+    background: linear-gradient(145deg,#f3faef,#e1eee0) !important;
+    padding: 10px !important;
+}
+[class*="st-key-fmviz_frame_pantry_"] {
+    border: 4px solid #e1d3bd !important;
+    border-radius: 20px !important;
+    background: linear-gradient(135deg,#f7f0e7,#eee2d4) !important;
+    padding: 10px !important;
+}
+[class*="st-key-fmviz_shelf_"] {
+    border: 1px solid #dce7df !important;
+    border-bottom: 4px solid #cfded4 !important;
+    border-radius: 12px !important;
+    background: #ffffff !important;
+    padding: 9px 10px !important;
+}
+[class*="st-key-fmviz_shelf_"][class*="_freezer"],
+[class*="st-key-fmviz_shelf_"][class*="_kimchi"] {
+    background: #f2f9ff !important;
+}
+[class*="st-key-fmviz_shelf_"][class*="_crisper"] {
+    background: #f3f9ee !important;
+}
+[class*="st-key-fmviz_btn_"] button {
+    background: #fff !important;
+    color: #344b39 !important;
+    border: 1px solid #dbe6dc !important;
+    border-radius: 11px !important;
+    font-size: 12px !important;
+    padding: 7px 8px !important;
+    min-height: 43px !important;
+    white-space: normal !important;
+    transition: border-color .12s ease, background .12s ease;
+}
+[class*="st-key-fmviz_btn_"] button p {color: #344b39 !important;white-space:normal!important;overflow-wrap:anywhere;}
+[class*="st-key-fmviz_btn_"] button:hover {
+    color:#284b31 !important;background:#eaf4e9 !important;border-color:#739872 !important;
+}
+[class*="st-key-fmviz_btn_"][class*="_expired"] button {
+    background:#fff1ef !important;border-color:#dca7a1 !important;
+}
+[class*="st-key-fmviz_btn_"][class*="_urgent"] button {
+    background:#fff9e8 !important;border-color:#dfca94 !important;
+}
+[class*="st-key-fmviz_btn_"][class*="_allergy"] button {
+    background:#fff0f3 !important;border-color:#dca6b3 !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -271,6 +330,8 @@ STORAGE_STATE = {
     "browser_cookie_verified": False,
     "recovery_code_visible": False,
     "recovery_success_message": "",
+    # 냉장고 그림 클릭으로 선택한 재료. DB에는 저장하지 않는 화면 상태.
+    "focused_food_id": None,
 }
 for key, value in STORAGE_STATE.items():
     if key not in st.session_state:
@@ -1002,8 +1063,114 @@ def fridge_visual_html(items, compact=False):
     )
 
 
+def focus_food_from_visual(item_id):
+    """페이지를 새로 불러오지 않고 선택한 재료 정보 화면으로 이동."""
+    st.session_state.focused_food_id = str(item_id)
+    st.session_state.selected_menu = "내 냉장고"
+
+
+def fridge_visual_groups(items):
+    """기존 냉장고 시각화의 선반별 표시 규칙을 버튼 버전에서도 동일하게 사용."""
+    def sort_key(item):
+        days = safe_expiry_days(item)
+        allergy = bool(ingredient_allergy_flags(item))
+        return (0 if allergy else 1 if days < 0 else 2 if days <= 3 else 3, days)
+
+    freezer = sorted([x for x in items if x.get("storage") == "냉동"], key=sort_key)
+    chilled = sorted([x for x in items if x.get("storage") == "냉장"], key=sort_key)
+    kimchi = sorted([x for x in items if x.get("storage") == "김치냉장고"], key=sort_key)
+    room = sorted([x for x in items if x.get("storage") == "실온"], key=sort_key)
+    produce = [x for x in chilled if x.get("category") in ("채소", "과일")]
+    rest = [x for x in chilled if x.get("category") not in ("채소", "과일")]
+
+    def raw_shelf(item):
+        if item.get("food_state") == "조리 후 보관":
+            return False
+        name = re.sub(r"\s+", "", str(item.get("name", "")).lower())
+        cooked = ("익힌", "삶은", "조리", "구이", "볶음", "찌개", "탕", "국", "도시락",
+                  "완제품", "레토르트", "통조림", "캔", "훈제", "소시지", "베이컨",
+                  "햄", "어묵", "육포", "너겟", "참치마요", "치킨너겟")
+        if any(word in name for word in cooked):
+            return False
+        raw = ("삼겹", "목살", "항정", "소고기", "쇠고기", "한우", "돼지고기",
+               "닭고기", "닭가슴살", "닭다리", "생닭", "생오리", "스테이크", "다짐육",
+               "다진고기", "갈비", "연어", "고등어", "생선", "광어", "대구", "조기",
+               "새우", "오징어", "조개", "굴", "전복", "회")
+        return item.get("category") in ("육류", "해산물") or any(word in name for word in raw)
+
+    return {
+        "freezer": freezer,
+        "upper": [x for x in rest if not raw_shelf(x)],
+        "lower": [x for x in rest if raw_shelf(x)],
+        "crisper": produce,
+        "kimchi": kimchi,
+        "pantry_top": room[::2],
+        "pantry_bottom": room[1::2],
+    }
+
+
 def render_fridge_visual(items, compact=False):
-    st.markdown(fridge_visual_html(items, compact=compact), unsafe_allow_html=True)
+    """진짜 클릭 가능한 재료 버튼으로 보관 현황 표시. 새 URL 이동/쿠키 재인증 불필요."""
+    groups = fridge_visual_groups(items)
+    mode = "home" if compact else "full"
+    limit = 4 if compact else None
+
+    def shelf(title, code, wide=False):
+        foods = groups[code]
+        shown = foods[:limit] if limit is not None else foods
+        with st.container(border=True, key=f"fmviz_shelf_{mode}_{code}"):
+            st.markdown(f"**{title}** · {len(foods)}개")
+            if not shown:
+                st.caption("아직 비어 있어요")
+                return
+            width = 2 if wide else 1
+            for start in range(0, len(shown), width):
+                columns = st.columns(width, gap="small") if width > 1 else [st.container()]
+                for offset, food in enumerate(shown[start:start + width]):
+                    i = start + offset
+                    days = safe_expiry_days(food)
+                    allergic = ingredient_allergy_flags(food)
+                    freshness = freshness_notice(food)
+                    state = ("allergy" if allergic else "expired" if days < 0
+                             else "urgent" if days <= 3 else "ok")
+                    warning = (" 🚨" if allergic else " ⚠️" if days < 0
+                               else " ⏰" if days <= 3 else " 🍃" if freshness else "")
+                    name = str(food.get("name", "재료"))
+                    qty = str(food.get("quantity", "미입력"))
+                    label = f"{food_emoji(food)} {name} · {qty}{warning}"
+                    hint = f"{name} | {qty} | {expiry_status(food.get('expiry', date.today()))} | 눌러서 정보 보기"
+                    key = f"fmviz_btn_{mode}_{code}_{i}_{str(food.get('id', i))}_{state}"
+                    with columns[offset]:
+                        st.button(label, key=key, help=hint,
+                                  on_click=focus_food_from_visual,
+                                  args=(str(food.get("id", "")),),
+                                  use_container_width=True)
+            if len(foods) > len(shown):
+                st.button(f"외 {len(foods) - len(shown)}개 더 보기",
+                          key=f"fmviz_more_{mode}_{code}",
+                          on_click=open_page, args=("내 냉장고",),
+                          use_container_width=True)
+
+    with st.container(key=f"fmviz_layout_{mode}"):
+        main, side = st.columns([1.6, 0.95], gap="small")
+        with main:
+            with st.container(border=True, key=f"fmviz_frame_fridge_{mode}"):
+                st.markdown(f"**🧊 MY FRIDGE**  ·  {len(items)} ITEMS")
+                shelf("❄️ 냉동실", "freezer", wide=True)
+                shelf("🥛 냉장실 · 윗선반", "upper", wide=True)
+                shelf("🥩 냉장실 · 아랫선반", "lower", wide=True)
+                shelf("🥬 신선 보관 서랍", "crisper", wide=True)
+                st.caption("FRIDGE MATE · Fresh food, better days.")
+        with side:
+            with st.container(border=True, key=f"fmviz_frame_kimchi_{mode}"):
+                st.markdown("**🥬 김치냉장고**")
+                shelf("🫙 김치냉장고 보관", "kimchi")
+            with st.container(border=True, key=f"fmviz_frame_pantry_{mode}"):
+                st.markdown("**🌿 실온 보관 선반**")
+                shelf("🍞 윗선반", "pantry_top")
+                shelf("🧂 아랫선반", "pantry_bottom")
+    st.caption("👆 재료를 누르면 정보·수정 화면으로 이동해요. 🚨 알레르기 · ⏰ 날짜 임박 · ⚠️ 날짜 경과 · 🍃 보관 점검")
+    st.caption("선반 위치는 권장 표시이며 실제 보관 상태를 자동 확인하는 기능은 아니에요.")
 
 
 # =====================================================
@@ -1940,6 +2107,65 @@ elif st.session_state.selected_menu == "내 냉장고":
     )
 
     items = st.session_state.fridge_items
+
+    # 냉장고 그림에서 재료를 누르면 해당 정보를 페이지 맨 위에 띄운다.
+    focus_id = st.session_state.focused_food_id
+    focus_index = next(
+        (i for i, food in enumerate(items) if str(food.get("id", "")) == str(focus_id)),
+        None,
+    ) if focus_id else None
+    if focus_id and focus_index is None:
+        st.session_state.focused_food_id = None
+        st.info("선택했던 재료가 삭제되었거나 목록에서 찾을 수 없어요.")
+    elif focus_index is not None:
+        focus_item = items[focus_index]
+        with st.container(border=True):
+            a, b = st.columns([5, 1])
+            a.subheader("🔎 선택한 재료 정보")
+            if b.button("닫기", key="focused_food_close"):
+                st.session_state.focused_food_id = None
+                st.rerun()
+            show_food_card(focus_item)
+            with st.expander("✏️ 이 재료 수정 / 삭제", expanded=True):
+                with st.form(f"focus_food_edit_{focus_item.get('id', focus_index)}"):
+                    cols = st.columns(2)
+                    with cols[0]:
+                        new_name = st.text_input("재료 이름", value=focus_item.get("name", ""))
+                        categories = ["채소", "과일", "난류(계란)", "육류", "해산물", "유제품", "곡류·면류", "소스·양념", "가공식품", "기타"]
+                        old_category = focus_item.get("category", "기타")
+                        new_category = st.selectbox("카테고리", categories,
+                            index=categories.index(old_category) if old_category in categories else len(categories) - 1)
+                        new_quantity = st.text_input("수량", value=focus_item.get("quantity", ""))
+                        old_storage = focus_item.get("storage", "냉장")
+                        new_storage = st.selectbox("보관 장소", STORAGE_OPTIONS,
+                            index=STORAGE_OPTIONS.index(old_storage) if old_storage in STORAGE_OPTIONS else 0)
+                    with cols[1]:
+                        new_purchase = st.date_input("구매 날짜", value=parse_date(focus_item.get("purchase_date")))
+                        new_expiry = st.date_input("소비기한 또는 확인 날짜", value=parse_date(focus_item.get("expiry")))
+                        old_state = focus_item.get("food_state", "일반")
+                        new_state = st.selectbox("식품 상태", FOOD_STATES,
+                            index=FOOD_STATES.index(old_state) if old_state in FOOD_STATES else 0)
+                        new_state_date = st.date_input("개봉·조리 날짜", value=parse_date(focus_item.get("state_date") or date.today()))
+                    new_note = st.text_input("메모", value=focus_item.get("note", ""))
+                    focus_update = st.form_submit_button("💾 선택한 재료 저장", use_container_width=True)
+                if focus_update:
+                    if not new_name.strip():
+                        st.warning("재료 이름을 입력해 줘.")
+                    else:
+                        focus_item.update({
+                            "name": new_name.strip(), "category": new_category,
+                            "quantity": new_quantity.strip() or "미입력", "storage": new_storage,
+                            "purchase_date": new_purchase, "expiry": new_expiry,
+                            "food_state": new_state,
+                            "state_date": new_state_date if new_state != "일반" else None,
+                            "note": new_note.strip(),
+                        })
+                        save_and_refresh()
+                if st.button("🗑️ 선택한 재료 삭제", key="focused_food_delete"):
+                    items.pop(focus_index)
+                    st.session_state.focused_food_id = None
+                    save_and_refresh()
+        st.divider()
 
     storage_cols = st.columns(4)
 
