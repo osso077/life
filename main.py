@@ -455,6 +455,43 @@ def parse_date(value):
         return date.today()
 
 
+def validate_food_input(name, purchase_date, expiry, food_state="일반", state_date=None):
+    """재료 입력값 검사. 화면의 모든 등록/수정 경로에서 재사용한다.
+
+    식품 상태 판정이 아닌 입력 오류 예방을 위한 검사다.
+    """
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return "재료 이름을 입력해 줘."
+    if len(clean_name) > 60:
+        return "재료 이름은 60자 이내로 입력해 줘."
+    bought = parse_date(purchase_date)
+    limit = parse_date(expiry)
+    if bought > date.today():
+        return "구매 날짜는 오늘 이후로 설정할 수 없어."
+    if limit < bought:
+        return "소비기한 또는 확인 날짜가 구매 날짜보다 빨라. 날짜를 확인해 줘."
+    if food_state != "일반" and state_date is not None:
+        changed = parse_date(state_date)
+        if changed > date.today():
+            return "개봉·조리 날짜는 오늘 이후로 설정할 수 없어."
+        if changed < bought:
+            return "개봉·조리 날짜가 구매 날짜보다 빨라. 날짜를 확인해 줘."
+    return None
+
+
+def validate_backup_payload(obj):
+    """엉뚱한 JSON 파일로 기존 냉장고 전체가 비워지는 실수를 방지한다."""
+    if not isinstance(obj, dict):
+        raise ValueError("FRIDGE MATE 백업 JSON 객체를 선택해 줘.")
+    required = ("fridge_items", "grocery_items", "saved_recipes", "profile")
+    if any(field not in obj for field in required):
+        raise ValueError("FRIDGE MATE 백업 형식이 아니야. 필수 항목이 누락됐어.")
+    if not isinstance(obj["profile"], dict):
+        raise ValueError("알레르기 설정 데이터 형식을 확인해 줘.")
+    return normalized_data(obj)
+
+
 def normalized_data(data):
     if not isinstance(data, dict):
         raise ValueError("저장 데이터는 JSON 객체여야 해.")
@@ -1849,6 +1886,16 @@ with st.sidebar:
         ):
             open_page(menu)
 
+    with st.expander("📘 사용 가이드", expanded=False):
+        st.markdown(
+            "**① 내 냉장고**에서 재료·수량·날짜를 등록해 줘.\n\n"
+            "**② 냉장고 그림의 재료**를 누르면 정보·수정 화면으로 이동해.\n\n"
+            "**③ 냉장고 파먹기**에서 음식 종류·시간대·인분을 고르고 AI 추천을 받아.\n\n"
+            "**④ 장보기 목록**에서 구매한 재료를 냉장고로 옮길 수 있어.\n\n"
+            "**⑤ 복구 코드와 JSON 백업**은 별도로 보관해 줘."
+        )
+        st.caption("날짜·알레르기 알림은 참고용이야. 실제 제품 라벨과 보관 상태를 확인해 줘.")
+
     st.divider()
     if st.session_state.cloud_ready:
         st.success("☁️ 브라우저 냉장고 연결됨")
@@ -1974,12 +2021,20 @@ with st.sidebar:
                 use_container_width=True
             )
             upload = st.file_uploader("JSON 백업에서 데이터 복원", type=["json"])
+            st.checkbox(
+                "백업을 복원하면 현재 냉장고 내용이 교체되는 것을 확인했어.",
+                key="backup_confirm",
+                help="복원 전에 기존 냉장고 JSON 백업을 먼저 저장하는 것을 권장해.",
+            )
             if upload is not None and st.button("백업 데이터 복원하기"):
                 try:
                     if upload.size > 2_000_000:
                         raise ValueError("JSON 파일은 2MB 이하여야 해.")
                     obj = json.loads(upload.getvalue().decode("utf-8"))
-                    apply_data(obj)
+                    restored = validate_backup_payload(obj)
+                    if not st.session_state.get("backup_confirm", False):
+                        raise ValueError("현재 냉장고를 교체하려면 복원 확인란을 선택해 줘.")
+                    apply_data(restored)
                     save_and_refresh()
                 except Exception as exc:
                     st.error("복원 실패: " + str(exc))
@@ -2149,8 +2204,11 @@ elif st.session_state.selected_menu == "내 냉장고":
                     new_note = st.text_input("메모", value=focus_item.get("note", ""))
                     focus_update = st.form_submit_button("💾 선택한 재료 저장", use_container_width=True)
                 if focus_update:
-                    if not new_name.strip():
-                        st.warning("재료 이름을 입력해 줘.")
+                    problem = validate_food_input(
+                        new_name, new_purchase, new_expiry, new_state, new_state_date
+                    )
+                    if problem:
+                        st.warning(problem)
                     else:
                         focus_item.update({
                             "name": new_name.strip(), "category": new_category,
@@ -2246,8 +2304,9 @@ elif st.session_state.selected_menu == "내 냉장고":
         )
 
     if submitted:
-        if not name.strip():
-            st.warning("재료 이름을 입력해 주세요.")
+        problem = validate_food_input(name, purchase_date, expiry, food_state, state_date)
+        if problem:
+            st.warning(problem)
         elif len(st.session_state.fridge_items) >= 500:
             st.error("냉장고 재료는 최대 500개까지 등록할 수 있어.")
         else:
@@ -2398,8 +2457,11 @@ elif st.session_state.selected_menu == "내 냉장고":
                         update = st.form_submit_button("변경사항 저장")
 
                     if update:
-                        if not new_name.strip():
-                            st.warning("재료 이름을 입력해 주세요.")
+                        problem = validate_food_input(
+                            new_name, new_purchase, new_expiry, new_state, new_state_date
+                        )
+                        if problem:
+                            st.warning(problem)
                         else:
                             item.update({
                                 "name": new_name.strip(),
@@ -2730,12 +2792,9 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                         )
 
                     except Exception as e:
-                        st.error("예상하지 못한 오류가 발생했어.")
-                        st.write(
-                            "**오류 종류:**",
-                            type(e).__name__
-                        )
-                        st.exception(e)
+                        st.error("레시피를 만드는 중 예상하지 못한 문제가 생겼어.")
+                        st.caption(f"오류 유형: {type(e).__name__} · 다시 시도하거나 관리자에게 알려 줘.")
+                        # 사용자의 입력값, 접근 키가 포함될 수 있는 내부 추적 정보는 화면에 노출하지 않는다.
 
         if st.session_state.get("recipe_results"):
             st.divider()
@@ -2940,20 +2999,26 @@ elif st.session_state.selected_menu == "장보기 목록":
                             st.caption("날짜는 실제 제품을 보고 입력해 줘.")
                             moved = st.form_submit_button("냉장고로 옮기기")
                         if moved:
-                            st.session_state.fridge_items.append({
-                                "id": str(uuid.uuid4()),
-                                "name": item.get("name", ""),
-                                "category": cat,
-                                "quantity": item.get("quantity", "미입력"),
-                                "storage": storage,
-                                "purchase_date": bought,
-                                "expiry": expiry,
-                                "food_state": "일반",
-                                "state_date": None,
-                                "note": "장보기에서 옮긴 재료"
-                            })
-                            st.session_state.grocery_items.pop(i)
-                            save_and_refresh()
+                            problem = validate_food_input(item.get("name", ""), bought, expiry)
+                            if problem:
+                                st.warning(problem)
+                            elif len(st.session_state.fridge_items) >= 500:
+                                st.error("냉장고 재료는 최대 500개까지 등록할 수 있어.")
+                            else:
+                                st.session_state.fridge_items.append({
+                                    "id": str(uuid.uuid4()),
+                                    "name": item.get("name", ""),
+                                    "category": cat,
+                                    "quantity": item.get("quantity", "미입력"),
+                                    "storage": storage,
+                                    "purchase_date": bought,
+                                    "expiry": expiry,
+                                    "food_state": "일반",
+                                    "state_date": None,
+                                    "note": "장보기에서 옮긴 재료",
+                                })
+                                st.session_state.grocery_items.pop(i)
+                                save_and_refresh()
 
         done_count = sum(
             1 for x in groceries
