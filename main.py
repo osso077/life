@@ -261,6 +261,8 @@ STORAGE_STATE = {
     "pending_browser_token": None,
     "last_connect_attempt": None,
     "browser_cookie_verified": False,
+    "recovery_code_visible": False,
+    "recovery_success_message": "",
 }
 for key, value in STORAGE_STATE.items():
     if key not in st.session_state:
@@ -327,6 +329,27 @@ def digest_token(token):
     if not isinstance(token, str) or not TOKEN_REGEX.fullmatch(token):
         raise ValueError("브라우저 식별키 형식 오류")
     return hashlib.sha256(("fridge-mate-v1:" + token).encode("utf-8")).hexdigest()
+
+
+# 복구 코드는 기존 브라우저 비밀키를 사람이 보관할 수 있게 표시한 값.
+# 이미 저장된 DB 해시 및 재료 데이터는 변경하지 않는다.
+# FM1- 접두사는 버전 표시이며 보안을 담당하는 부분은 무작위 키 자체다.
+RECOVERY_PREFIX = "FM1-"
+
+
+def make_recovery_code(token):
+    digest_token(token)
+    return RECOVERY_PREFIX + token
+
+
+def parse_recovery_code(raw):
+    # 모바일에서 줄바꿈/공백이 들어가도 복구할 수 있도록 처리한다.
+    text = re.sub(r"\s+", "", str(raw or ""))
+    if not text.startswith(RECOVERY_PREFIX):
+        raise ValueError("복구 코드는 FM1-로 시작해. 코드를 처음부터 다시 복사해 줘.")
+    token = text[len(RECOVERY_PREFIX):]
+    digest_token(token)
+    return token
 
 
 def supabase_client():
@@ -465,6 +488,52 @@ def connect_browser(token):
         st.session_state.cloud_ready = False
         set_cloud_error("브라우저 저장 DB 조회", exc)
         return False
+
+
+def restore_existing_browser_by_code(raw_code):
+    """이미 존재하는 냉장고에만 연결한다. 입력 오류로 새 DB 행을 만들지 않음."""
+    try:
+        token = parse_recovery_code(raw_code)
+        hashed = digest_token(token)
+        client = supabase_client()
+        row = fetch_record(client, hashed)
+        if row is None:
+            raise ValueError("이 복구 코드와 일치하는 냉장고를 찾지 못했어. 입력값과 Supabase 프로젝트를 확인해 줘.")
+        # 원격 데이터를 먼저 검증한다. 잘못된 코드는 현재 냉장고에 영향을 주지 않는다.
+        verified = normalized_data(row.get("data"))
+        revision = int(row.get("revision", 0))
+
+        # DB 조회에 성공한 뒤에만 쿠키 저장을 요청한다.
+        # 컴포넌트의 브라우저 쓰기는 비동기일 수 있으므로 즉시 rerun 하지 않는다.
+        cookie_problem = None
+        try:
+            write_cookie(COOKIE_NAME, token)
+        except Exception as exc:
+            cookie_problem = f"{type(exc).__name__}: {exc}"
+
+        for field, value in verified.items():
+            st.session_state[field] = value
+        st.session_state.cloud_client = client
+        st.session_state.browser_token = token
+        st.session_state.browser_hash = hashed
+        st.session_state.db_revision = revision
+        st.session_state.last_saved_data = serialize_data()
+        st.session_state.cloud_ready = True
+        st.session_state.cloud_error = ""
+        st.session_state.cloud_error_step = ""
+        st.session_state.pending_browser_token = None
+        st.session_state.last_connect_attempt = token
+        st.session_state.recovery_code_visible = False
+        st.session_state.cookie_warning = (
+            "복구는 됐지만 브라우저 쿠키 저장 요청에 실패했어: " + cookie_problem
+            if cookie_problem else ""
+        )
+        if cookie_problem:
+            return True, "냉장고 데이터를 불러왔어. 다만 브라우저 저장에 문제가 있어. 복구 코드를 별도로 보관해 줘."
+        return True, "기존 냉장고를 찾았어! 브라우저 저장을 요청했어. 이후 새로고침해도 같은 냉장고인지 확인해 줘."
+    except Exception as exc:
+        # 실패 시 기존 화면의 냉장고/연결 정보는 변경하지 않는다.
+        return False, f"복구 실패: {exc}"
 
 
 def rollback_to_saved():
@@ -1332,6 +1401,52 @@ with st.sidebar:
                     st.error(st.session_state.cookie_warning)
             else:
                 st.error(st.session_state.cloud_error)
+
+    # 복구 코드: 이미 저장된 냉장고의 접근키를 안전하게 별도 보관.
+    # 화면에 자동 표시하지 않고 사용자가 직접 열었을 때만 보여 준다.
+    with st.expander("🔑 냉장고 복구 코드", expanded=False):
+        if st.session_state.cloud_ready and st.session_state.browser_token:
+            st.caption("브라우저 정보가 지워져도 같은 냉장고를 찾을 수 있도록 코드를 보관해 둬.")
+            if st.button("내 복구 코드 보기 / 숨기기", key="recovery_toggle", use_container_width=True):
+                st.session_state.recovery_code_visible = not st.session_state.recovery_code_visible
+            if st.session_state.recovery_code_visible:
+                secret_code = make_recovery_code(st.session_state.browser_token)
+                st.code(secret_code, language=None)
+                st.download_button(
+                    "복구 코드 텍스트 저장",
+                    data=("FRIDGE MATE 냉장고 복구 코드\n" + secret_code + "\n"),
+                    file_name="fridge_mate_recovery_code.txt",
+                    mime="text/plain",
+                    key="download_recovery_code",
+                    use_container_width=True,
+                )
+                st.warning("이 코드를 아는 사람은 냉장고 데이터에 접근할 수 있어. GitHub나 공개 채팅에 올리지 마.")
+        else:
+            st.caption("냉장고에 연결한 뒤 복구 코드를 확인할 수 있어. 이전에 보관한 코드는 아래에서 입력해.")
+
+    with st.expander("🛟 복구 코드로 냉장고 불러오기", expanded=not st.session_state.cloud_ready):
+        st.caption("저장해 둔 복구 코드가 있다면 붙여넣어. 기존 DB의 자료를 불러오며 새 냉장고를 만들지 않아.")
+        with st.form("recovery_code_form", clear_on_submit=True):
+            recovery_input = st.text_input(
+                "복구 코드", type="password", placeholder="FM1-로 시작하는 복구 코드"
+            )
+            if st.session_state.cloud_ready:
+                switch_ok = st.checkbox(
+                    "현재 보고 있는 냉장고 대신 복구 코드의 냉장고를 열게. (현재 자료는 DB에 남아 있어.)",
+                    value=False,
+                )
+            else:
+                switch_ok = True
+            recover_clicked = st.form_submit_button("저장된 냉장고 불러오기", use_container_width=True)
+        if recover_clicked:
+            if not switch_ok:
+                st.warning("다른 냉장고로 전환하려면 확인란을 선택해 줘.")
+            else:
+                success, message = restore_existing_browser_by_code(recovery_input)
+                if success:
+                    st.success(message)
+                else:
+                    st.error(message)
 
     with st.expander("🔎 브라우저 저장 진단", expanded=not st.session_state.cloud_ready):
         st.caption("비밀 API 키와 브라우저 접근키 자체는 화면에 표시하지 않아.")
