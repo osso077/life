@@ -1241,24 +1241,42 @@ def individual_recipes(result):
     if not isinstance(result, str) or not result.strip():
         return []
 
-    title_pattern = re.compile(
-        r"(?m)^\s{0,3}#{1,3}\s*(?:[0-9]+[.)]\s*)?🍳\s*(.+?)\s*$"
+    # 제목: ## 🍳 제육볶음 / ## 1. 제육볶음 / ## 레시피 1: 제육볶음 등.
+    # 세부 항목(조리 순서, 조리 팁, 주의사항)을 요리 제목으로 오인하지 않는다.
+    heading = re.compile(r"(?m)^[ \t]{0,3}(#{1,3})[ \t]+([^\n]+)$")
+    non_titles = (
+        "예상 조리시간", "예상조리시간", "조리 난이도", "조리난이도",
+        "조리 순서", "조리순서", "조리 팁", "조리팁", "주의사항",
+        "추천 이유", "추가 구매", "재료 목록", "오늘 가장 추천", "재료 조합 분석",
     )
-    matches = list(title_pattern.finditer(result))
+    matches = []
+    for match in heading.finditer(result):
+        raw = match.group(2).strip().strip("*_ `")
+        text = re.sub(r"^🍳[ \t]*", "", raw)
+        text = re.sub(r"^(?:\d{1,2}[.)][ \t]*|(?:레시피|요리)[ \t]*\d{1,2}[.:：)\-]?[ \t]*)", "", text)
+        text = re.sub(r"^🍳[ \t]*", "", text).strip().strip("*_ `")
+        clean_title = re.sub(r"^[^가-힣A-Za-z0-9]+", "", text).strip()
+        if not text or any(clean_title.startswith(word) for word in non_titles):
+            continue
+        if text.startswith(("🏆", "🧠")) or len(text) > 75:
+            continue
+        # 2단계 제목 또는 명확한 🍳/번호가 붙은 제목만 인식한다.
+        has_marker = raw.startswith("🍳") or bool(re.match(r"^(?:[1-5][.)]|(?:요리|레시피)\s*[1-5])", raw))
+        if len(match.group(1)) == 2 or has_marker:
+            matches.append((match.start(), text))
+
     if not matches:
-        # AI가 헤딩 형식을 지키지 않은 경우에도 결과를 잃지 않도록 한 카드에 표시.
+        # 형식이 예외적이어도 AI 결과를 버리지 않는다.
         return [("AI 추천 레시피", result.strip())]
 
     recipes = []
-    for i, match in enumerate(matches):
-        start = match.start()
-        stop = matches[i + 1].start() if i + 1 < len(matches) else len(result)
+    for i, (start, title) in enumerate(matches):
+        stop = matches[i + 1][0] if i + 1 < len(matches) else len(result)
         body = result[start:stop].strip()
-        # 예전 생성 결과에 남아 있을 수 있는 전체 요약은 개별 카드에서 제외.
         body = re.split(r"(?m)^\s{0,3}##\s*(?:🏆|🧠)", body, maxsplit=1)[0].strip()
         body = re.sub(r"(?m)^\s*-{3,}\s*$", "", body).strip()
         if body:
-            recipes.append((match.group(1).strip(), body))
+            recipes.append((title, body))
     return recipes or [("AI 추천 레시피", result.strip())]
 
 
@@ -1266,7 +1284,7 @@ def recipe_card_body(content):
     """각 카드 바깥에 제목을 표시하므로 본문에서는 같은 제목만 제거한다."""
     lines = content.strip().splitlines()
     if lines and re.match(
-        r"^\s{0,3}#{1,3}\s*(?:[0-9]+[.)]\s*)?🍳\s+", lines[0]
+        r"^\s{0,3}#{1,3}\s+(?:(?:[0-9]+[.)]\s*)?(?:🍳\s*|(?:요리|레시피)\s*\d+[:.)\-]?\s*)|[0-9]+[.)]\s+)", lines[0]
     ):
         return "\n".join(lines[1:]).strip()
     return content.strip()
@@ -2152,15 +2170,13 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
         if st.session_state.get("recipe_results"):
             st.divider()
             st.subheader("🍽️ 오늘의 냉장고 파먹기 레시피")
-            st.caption("요리별로 구분해서 볼 수 있어. 원하는 레시피는 카드 아래에서 바로 저장해 줘.")
+            st.caption("🍳 요리 제목을 누르면 조리 방법이 펼쳐져. 다시 누르면 접을 수 있어.")
 
-            # 한 번에 긴 Markdown을 출력하지 않고 요리별로 독립된 카드로 렌더링.
+            # 기본 상태에서는 제목만 보여 주고, 누른 요리의 내용만 펼친다.
+            # 요리별 개별 저장 버튼은 펼쳐진 내용의 맨 아래에 유지한다.
             recipe_cards = individual_recipes(st.session_state.recipe_results)
             for idx, (title, content) in enumerate(recipe_cards, start=1):
-                with st.container(border=True):
-                    st.caption(f"RECIPE {idx:02d} / {len(recipe_cards):02d}")
-                    st.markdown(f"### 🍳 {title}")
-                    st.divider()
+                with st.expander(f"🍳 {title}", expanded=False):
                     st.markdown(recipe_card_body(content))
                     st.divider()
                     if st.button(
@@ -2181,9 +2197,6 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                                 "created_at": date.today().isoformat()
                             })
                             save_and_refresh()
-                # 카드 바깥에도 구분선을 두어 연속된 요리를 확실히 분리.
-                if idx < len(recipe_cards):
-                    st.divider()
 
             st.caption(
                 "AI가 제안한 조리법은 참고용이야. 알레르기, 식품 상태, "
@@ -2405,10 +2418,11 @@ elif st.session_state.selected_menu == "나의 요리책":
         for recipe in reversed(list(recipes)):
             rid = str(recipe.get("id", ""))
             with st.expander(
-                f"🍳 {recipe.get('title', 'AI 추천 레시피')} · "
-                f"{recipe.get('created_at', '날짜 미상')}"
+                f"🍳 {recipe.get('title', 'AI 추천 레시피')}",
+                expanded=False,
             ):
-                st.markdown(recipe.get("content", ""))
+                st.caption(f"저장일: {recipe.get('created_at', '날짜 미상')}")
+                st.markdown(recipe_card_body(recipe.get("content", "")))
                 if st.button("🗑️ 이 레시피 삭제", key=f"recipe_delete_{rid}"):
                     recipes.remove(recipe)
                     save_and_refresh()
