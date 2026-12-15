@@ -1002,7 +1002,8 @@ def generate_ai_recipes(
     extra_request,
     strict_selected=False,
     urgent_names=None,
-    allow_substitutes=True
+    allow_substitutes=True,
+    desired_dish=""
 ):
     # Groq API 키 확인
     api_key = str(
@@ -1018,7 +1019,16 @@ def generate_ai_recipes(
     profile = st.session_state.get("profile") or {}
     urgent_names = urgent_names or []
 
-    if strict_selected:
+    desired_dish = str(desired_dish or "").strip()[:80]
+    if desired_dish:
+        ingredient_rule = """
+사용자가 정한 요리 하나를 목표로 한다.
+냉장고에 없는 필수 재료도 누락하지 말고 '🧺 필요 재료:'에 포함한다.
+보유하지 않은 재료를 이미 보유한 것으로 추정하지 않는다.
+가능하면 실제 보유 재료를 먼저 사용하고, 필수 재료가 부족하면 추가로 필요하다고 표시한다.
+기피·알레르기 성분은 조리에 사용하지 않고 안전한 대안이 없다면 그 사실을 정확히 알린다.
+"""
+    elif strict_selected:
         ingredient_rule = """
 사용자가 직접 선택한 재료만 보유 재료로 취급한다.
 선택하지 않은 냉장고 재료를 임의로 사용하지 않는다.
@@ -1042,12 +1052,27 @@ def generate_ai_recipes(
 재료가 부족하면 억지로 요리를 만들지 말고 부족한 점을 설명한다.
 """
 
+    # 사용자가 메뉴를 직접 지정하면 창작형 추천 대신 그 요리 1개에 집중한다.
+    target_rule = (
+        "사용자가 지정한 메뉴 하나만 추천한다. 메뉴 이름을 임의로 다른 요리로 바꾸지 않는다. "
+        "냉장고 재료를 최대한 활용하고, 필요한 재료가 없으면 없다고 솔직히 쓴다. "
+        "필수 재료가 없다고 요리를 포기하지 말고 추가로 필요한 재료를 표시한다. "
+        "알레르기와 기피 재료가 포함되는 경우 해당 성분을 피한 안전한 대체안을 안내한다. "
+        "불가능한 조합을 억지로 가능하다고 단정하지 않는다. "
+        "요리에 실제 필요한 시간이 사용자 희망 조리시간보다 길면 예상 시간을 정직하게 표기한다."
+        if desired_dish else
+        "보유 재료를 바탕으로 서로 다른 요리를 최대 5개 추천한다."
+    )
+
     system_prompt = f"""
 너는 FRIDGE MATE의 창의적인 AI 셰프다.
 
 너의 역할은 정해진 레시피 목록을 검색하는 것이 아니다.
 사용자가 가진 식재료를 직접 분석하고, 재료의 특성과 조합을 바탕으로
 새로운 요리를 설계하는 것이다.
+
+[추천 방식]
+{target_rule}
 
 [가장 중요한 창작 원칙]
 
@@ -1094,16 +1119,23 @@ def generate_ai_recipes(
 [출력 규칙: 짧고 간결하게, 반드시 지켜]
 
 한국어 Markdown으로 작성한다.
-서로 다른 요리를 최대 5개 추천하되, 만들 수 있는 요리가 적으면 적게 추천한다.
-각 요리의 제목을 제외하면 다음 다섯 항목만 작성한다.
-설명 문단, 요리 소개, 재료 분석, 추천 이유, 요리 종류, 재료 목록,
-대체 재료 섹션, 임박 재료 분석, 종합 순위, 마지막 총평은 절대 출력하지 않는다.
+사용자가 메뉴를 직접 입력한 경우 정확히 그 메뉴 1개만 작성한다.
+그 외에는 서로 다른 요리를 최대 5개 추천하되, 만들 수 있는 요리가 적으면 적게 추천한다.
+각 요리는 다음 다섯 가지 조리 정보만 설명하되, 제목 아래에 기계 판독용 재료 이름 한 줄을 반드시 추가한다.
+재료 이름 줄은 조리 정보의 별도 섹션이 아니며 앱이 보유/부족을 색으로 표시하는 데 사용한다.
+설명 문단, 요리 소개, 재료 분석, 추천 이유, 요리 종류, 긴 재료 목록,
+대체 재료 섹션, 임박 재료 분석, 종합 순위, 마지막 총평은 출력하지 않는다.
 
 각 요리의 출력 형식은 정확히 아래와 같다.
 각 요리 제목은 반드시 새 줄의 '## 🍳 요리 이름' 형식으로 시작한다.
 모든 요리는 별개의 제목으로 분리하고, 다른 요리의 내용을 이어 쓰지 않는다.
 
 ## 🍳 [요리 이름]
+
+🧺 필요 재료: 재료1 | 재료2 | 재료3
+(이 줄에서는 재료 이름만 나열하며 수량, 괄호, 보유/부족 판정, Markdown 강조를 넣지 않는다.
+소금·후추·기름·양념·물 등도 실제 필요한 재료라면 빠짐없이 포함한다.
+앱이 냉장고 보유 목록과 직접 비교하므로, 보유 여부는 AI가 표시하지 않는다.)
 
 **⏱️ 예상 조리시간:** 약 ○분
 
@@ -1121,8 +1153,9 @@ def generate_ai_recipes(
 ### ⚠️ 주의사항
 - [실제 조리·보관 안전 또는 알레르기 주의 1개, 최대 2문장]
 
-반드시 제목 + 위 다섯 항목만 보여 준다.
+반드시 제목 + '🧺 필요 재료:' 한 줄 + 위 다섯 조리 항목만 보여 준다.
 각 요리는 간단하게 작성하고 조리 순서는 3~5단계로 제한한다.
+조리 순서에 적는 모든 식재료는 '🧺 필요 재료:' 줄에도 포함해야 한다.
 재료별 분량이 필요하면 별도의 재료 목록을 만들지 말고 조리 순서 안에 적는다.
 대체 재료를 제안해야 한다면 별도 항목을 만들지 말고 조리 팁 한 문장 안에 짧게 적는다.
 같은 안내를 여러 요리에 길게 반복하지 않는다.
@@ -1130,6 +1163,9 @@ def generate_ai_recipes(
 """
 
     user_prompt = f"""
+[사용자가 직접 만들고 싶은 메뉴]
+{desired_dish or "지정하지 않음 (냉장고 파먹기 추천)"}
+
 [사용자가 보유한 식재료와 수량]
 {ingredients}
 
@@ -1156,10 +1192,10 @@ def generate_ai_recipes(
 
 위 정보를 바탕으로 식재료를 분석해 줘.
 
-정해진 레시피를 단순히 나열하지 말고,
-재료의 특성을 조합해 만들 수 있는 요리를 직접 창작해 줘.
-
-가능하면 서로 다른 조리 방식과 맛의 방향을 가진 요리를 추천해 줘.
+사용자가 원하는 메뉴를 입력했다면 정확히 그 요리 1개를,
+그렇지 않다면 재료의 특성을 조합해 서로 다른 요리를 추천해 줘.
+기본 양념이 냉장고 목록에 없으면 보유했다고 가정하지 마.
+없는 식재료는 '🧺 필요 재료:'에 반드시 넣어 부족한 재료를 구분할 수 있게 해 줘.
 """
 
     # Groq의 OpenAI 호환 API 사용
@@ -1288,6 +1324,116 @@ def recipe_card_body(content):
     ):
         return "\n".join(lines[1:]).strip()
     return content.strip()
+
+
+# -----------------------------------------------------
+# 레시피 재료 확인: 냉장고에 없는 재료는 빨간색으로 표시
+# - AI가 만든 '🧺 필요 재료:' 한 줄을 앱에서 파싱한다.
+# - 보유/부족 판정은 AI의 말이 아닌 현재 냉장고 목록 기준이다.
+# - 마크다운 :red[] / :green[] 사용 (추가 패키지·HTML 불필요).
+# -----------------------------------------------------
+RECIPE_ALIASES = [
+    {"계란", "달걀", "특란", "왕란"},
+    {"소고기", "쇠고기", "한우"},
+    {"대파", "파"},
+    {"고춧가루", "고추가루"},
+    {"참기름", "참깨기름"},
+    {"식용유", "카놀라유", "해바라기유"},
+    {"설탕", "백설탕", "흰설탕"},
+    {"양조간장", "진간장", "간장"},
+    {"흰쌀밥", "쌀밥", "밥", "공깃밥", "공기밥"},
+]
+
+
+def canonical_ingredient(name):
+    raw = str(name or "").strip().lower()
+    raw = re.sub(r"\s*\([^)]*\)\s*$", "", raw)  # '양파(1/2개)' 허용
+    raw = re.sub(r"\s+\d+(?:/\d+)?\s*(?:g|kg|ml|l|개|큰술|작은술|컵|스푼|줄기|쪽|대|장|알|팩|봉|꼬집|줌|그램|티스푼).*?$", "", raw)
+    raw = re.sub(r"^(?:다진|썬|채썬|잘게썬|손질한|익힌|삶은|생|냉동)\s*", "", raw)
+    return re.sub(r"\s+", "", raw)
+
+
+def recipe_ingredient_names(recipe_text):
+    """요리 한 개 안의 단일 메타 줄에서 순서 있는 재료명만 뽑는다."""
+    for line in str(recipe_text).splitlines():
+        cleaned = line.strip().lstrip("- ").strip("* ")
+        match = re.match(r"^🧺\s*(?:필요\s*재료|재료)\s*[:：]\s*(.*)$", cleaned)
+        if match:
+            names = []
+            for part in re.split(r"\s*[|｜]\s*", match.group(1)):
+                name = part.strip().strip("*` ").rstrip(".。").strip()
+                name = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
+                if name and name not in names:
+                    names.append(name)
+            return names[:35]
+    return []
+
+
+def inventory_contains(ingredient, inventory):
+    target = canonical_ingredient(ingredient)
+    if not target:
+        return False
+    for food in inventory:
+        actual = canonical_ingredient(food.get("name", ""))
+        if not actual:
+            continue
+        if target == actual:
+            return True
+        # 포장·가공 표기가 달라서 동일 재료로 인식될 수 있는 경우
+        if len(target) >= 2 and len(actual) >= 2 and (
+            target in actual or actual in target
+        ):
+            # '우유'와 '두유', '버터'와 '땅콩버터' 같은 오탐은 최소화한다.
+            if (target, actual) not in {("버터", "땅콩버터"), ("땅콩버터", "버터")}:
+                return True
+        for alias_set in RECIPE_ALIASES:
+            if target in alias_set and actual in alias_set:
+                return True
+    return False
+
+
+def recipe_stock_status(recipe_text, inventory):
+    present, missing = [], []
+    for name in recipe_ingredient_names(recipe_text):
+        (present if inventory_contains(name, inventory) else missing).append(name)
+    return present, missing
+
+
+def recipe_body_without_ingredient_line(recipe_text):
+    body = recipe_card_body(recipe_text)
+    return "\n".join(
+        line for line in body.splitlines()
+        if not re.match(r"^\s*(?:[-*]\s*)?\**\s*🧺\s*(?:필요\s*재료|재료)\s*[:：]", line)
+    ).strip()
+
+
+def highlight_missing_text(text, missing_names):
+    """조리 순서/팁/주의사항 속 부족 재료 이름도 Streamlit 기본 빨간색으로 강조."""
+    names = [name for name in missing_names if name and len(name) >= 2]
+    if not names:
+        return text
+    # 중첩 대체를 막고 긴 이름을 우선 사용한다.
+    pattern = re.compile("|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True)))
+    return pattern.sub(lambda m: f":red[**{m.group(0)}**]", text)
+
+
+def show_recipe_with_stock(content, inventory):
+    present, missing = recipe_stock_status(content, inventory)
+    if present or missing:
+        st.markdown(":green[● 보유 재료]  ·  :red[● 없는 재료 (추가 구매)]")
+        # 이름은 AI 입력 텍스트이므로 마크다운 특수기호를 이스케이프한다.
+        def safe_name(name):
+            return re.sub(r"([\\\[\]*`])", r"\\\1", name)
+        chips = ([f":green[**{safe_name(n)}**]" for n in present] +
+                 [f":red[**{safe_name(n)}**]" for n in missing])
+        st.markdown("**🧺 필요한 재료:** " + "  ·  ".join(chips))
+        st.caption("현재 냉장고의 사용 가능 재료 이름을 기준으로 비교했어. 수량·가공 여부는 직접 확인해 줘.")
+        if missing:
+            st.info("🛒 없는 재료: " + ", ".join(missing))
+    else:
+        st.caption("기존에 생성한 레시피야. 새로 추천받으면 보유·부족 재료를 색으로 구분해 줄게.")
+    body = recipe_body_without_ingredient_line(content)
+    st.markdown(highlight_missing_text(body, missing))
 
 
 # =====================================================
@@ -1977,7 +2123,8 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
             "추천 방식",
             [
                 "보유 재료로 만들 수 있는 요리 자동 추천",
-                "내가 선택한 재료만으로 레시피 만들기"
+                "내가 선택한 재료만으로 레시피 만들기",
+                "먹고 싶은 메뉴 직접 입력하기"
             ],
             horizontal=False
         )
@@ -1985,7 +2132,7 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
         # 고유 ID 기준으로 선택해 같은 재료/수량/날짜의 중복 항목도 구분
         labels = {str(x.get("id")): x for x in usable}
 
-        if mode.startswith("보유 재료"):
+        if mode.startswith("보유 재료") or mode.startswith("먹고 싶은"):
             selected_items = sorted(
                 usable,
                 key=lambda x: (
@@ -1994,10 +2141,14 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                 )
             )
 
-            st.write(
-                "등록된 재료를 자동으로 불러왔어. "
-                "소비기한이 임박한 재료를 먼저 활용하도록 요청할게."
-            )
+            if mode.startswith("먹고 싶은"):
+                st.info("원하는 메뉴를 정해 줘! 지금 있는 재료를 최대한 활용하고, "
+                        "부족한 재료는 빨간색으로 표시할게.")
+            else:
+                st.write(
+                    "등록된 재료를 자동으로 불러왔어. "
+                    "소비기한이 임박한 재료를 먼저 활용하도록 요청할게."
+                )
 
             if selected_items:
                 st.caption(
@@ -2040,6 +2191,16 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
         with st.form("foraging_recipe_form"):
             st.subheader("🍽️ 요리 조건")
 
+            desired_dish = ""
+            if mode.startswith("먹고 싶은"):
+                desired_dish = st.text_input(
+                    "🍳 만들고 싶은 메뉴 이름",
+                    placeholder="예: 김치볶음밥, 제육볶음, 까르보나라",
+                    max_chars=80,
+                    help="메뉴를 직접 입력하면 그 요리 한 가지의 조리법을 만들어 줘."
+                ).strip()
+                st.caption("없는 재료도 필요한 경우 표시해 주고, 가능한 재료 대체법을 알려줘.")
+
             c1, c2 = st.columns(2)
 
             with c1:
@@ -2077,12 +2238,15 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
             )
 
             generate = st.form_submit_button(
-                "✨ 냉장고 재료로 요리 추천받기",
+                "✨ 원하는 메뉴 레시피 만들기" if mode.startswith("먹고 싶은")
+                else "✨ 냉장고 재료로 요리 추천받기",
                 use_container_width=True
             )
 
         if generate:
-            if not selected_items:
+            if mode.startswith("먹고 싶은") and not desired_dish:
+                st.warning("만들고 싶은 메뉴 이름을 입력해 줘.")
+            elif not selected_items and not mode.startswith("먹고 싶은"):
                 st.warning(
                     "먼저 사용할 재료를 선택하거나 냉장고에 재료를 등록해 줘."
                 )
@@ -2093,7 +2257,7 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                     f"보관: {x.get('storage', '미입력')} / "
                     f"카테고리: {x.get('category', '기타')}"
                     for x in selected_items
-                )
+                ) or "- 보유 재료 없음"
 
                 urgent_names = [
                     x.get("name", "")
@@ -2115,7 +2279,8 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
                             extra_request,
                             strict_selected=strict,
                             urgent_names=urgent_names,
-                            allow_substitutes=allow_substitutes
+                            allow_substitutes=allow_substitutes,
+                            desired_dish=desired_dish
                         )
 
                         st.session_state.recipe_results = result
@@ -2177,7 +2342,11 @@ elif st.session_state.selected_menu == "냉장고 파먹기":
             recipe_cards = individual_recipes(st.session_state.recipe_results)
             for idx, (title, content) in enumerate(recipe_cards, start=1):
                 with st.expander(f"🍳 {title}", expanded=False):
-                    st.markdown(recipe_card_body(content))
+                    show_recipe_with_stock(
+                        content,
+                        [food for food in usable_fridge_items()
+                         if not ingredient_allergy_flags(food)]
+                    )
                     st.divider()
                     if st.button(
                         "💚 이 레시피 요리책에 저장",
@@ -2422,7 +2591,11 @@ elif st.session_state.selected_menu == "나의 요리책":
                 expanded=False,
             ):
                 st.caption(f"저장일: {recipe.get('created_at', '날짜 미상')}")
-                st.markdown(recipe_card_body(recipe.get("content", "")))
+                show_recipe_with_stock(
+                    recipe.get("content", ""),
+                    [food for food in usable_fridge_items()
+                     if not ingredient_allergy_flags(food)]
+                )
                 if st.button("🗑️ 이 레시피 삭제", key=f"recipe_delete_{rid}"):
                     recipes.remove(recipe)
                     save_and_refresh()
